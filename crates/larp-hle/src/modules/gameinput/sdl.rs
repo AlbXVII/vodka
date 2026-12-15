@@ -60,18 +60,24 @@ static STEAM_RUMBLE: std::sync::LazyLock<bool> =
 /// Trigger travel from which a trigger counts as fully pulled (see `Raw::state`). SDL's
 /// drivers can stop a hair short of 32767: the new Steam Controller's tops out at 32766.
 const TRIGGER_FULL: f32 = 32766.0;
-/// The same for the new Steam Controller, 60%: while it rumbles, its triggers' readings
-/// drop to about two thirds of travel though still held, and titles that wait for a held
-/// full pull (the gym's exercises) read that as a release.
+/// The same for the new Steam Controller when it rumbles (`LARP_SDL_RUMBLE=steam`), 60%:
+/// while it rumbles, its triggers' readings drop to about two thirds of travel though
+/// still held, and titles that wait for a held full pull (the gym's exercises) read that
+/// as a release.
 const STEAM_TRIGGER_FULL: f32 = 19660.0;
 
 /// The travel from which `name`'s triggers count as fully pulled.
-fn trigger_full(name: &str) -> f32 {
-    if name.contains("Steam Controller") {
+fn trigger_full(name: &str, steam_rumble: bool) -> f32 {
+    if steam_rumble && name.contains("Steam Controller") {
         STEAM_TRIGGER_FULL
     } else {
         TRIGGER_FULL
     }
+}
+
+/// Whether `name` gets rumble: the new Steam Controller only with `LARP_SDL_RUMBLE=steam`.
+fn rumbles(name: &str, steam_rumble: bool) -> bool {
+    steam_rumble || !name.contains("Steam Controller")
 }
 
 const SDL_INIT_GAMEPAD: u32 = 0x2000;
@@ -563,7 +569,7 @@ impl Thread<'_> {
             let is_playstation = is_playstation_name(&name);
             tracing::info!(slot, is_playstation, "host pads: connected: {name}");
             let raw = Raw::read(&self.api, gamepad);
-            let full = trigger_full(&name);
+            let full = trigger_full(&name, *STEAM_RUMBLE);
             self.pads[slot] = Some(Pad {
                 id,
                 gamepad,
@@ -595,7 +601,7 @@ impl Thread<'_> {
                 self.changes[slot] = self.changes[slot].wrapping_add(1);
                 changed[slot] = Some(Snapshot {
                     id: pad.id,
-                    state: raw.state(trigger_full(&pad.name)),
+                    state: raw.state(trigger_full(&pad.name, *STEAM_RUMBLE)),
                     down: raw.down(),
                     changes: self.changes[slot],
                     is_playstation: is_playstation_name(&pad.name),
@@ -622,7 +628,7 @@ impl Thread<'_> {
             };
             // The new Steam Controller drops its triggers' travel while SDL 3.4 rumbles it
             // (the gym's held pulls stop halfway). `LARP_SDL_RUMBLE=steam` keeps its rumble.
-            if pad.name.contains("Steam Controller") && !*STEAM_RUMBLE {
+            if !rumbles(&pad.name, *STEAM_RUMBLE) {
                 continue;
             }
             let held = pad
@@ -697,10 +703,18 @@ mod tests {
         assert_eq!(state(0, 16384).left_trigger, 0.0);
         assert!((state(0, 16384).right_trigger - 0.5).abs() < 0.001);
         assert!(state(32765, 0).left_trigger < 1.0);
-        let steam = |l: i16| pad(l, 0).state(trigger_full("Steam Controller"));
+        let steam = |l: i16| pad(l, 0).state(trigger_full("Steam Controller", true));
         assert_eq!(steam(21945).left_trigger, 1.0);
         assert!(steam(19000).left_trigger < 1.0);
-        assert_eq!(trigger_full("Xbox Series X Controller"), TRIGGER_FULL);
+        assert_eq!(trigger_full("Steam Controller", false), TRIGGER_FULL);
+        assert_eq!(trigger_full("Xbox Series X Controller", true), TRIGGER_FULL);
+    }
+
+    #[test]
+    fn the_steam_controller_rumbles_only_when_asked() {
+        assert!(!rumbles("Steam Controller", false));
+        assert!(rumbles("Steam Controller", true));
+        assert!(rumbles("Xbox Series X Controller", false));
     }
 
     #[test]
